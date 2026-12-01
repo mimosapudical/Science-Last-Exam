@@ -1,7 +1,7 @@
-name: Fixed cohort research validation R10d
+name: Fixed cohort research validation R10e
 on:
   push:
-    branches: [fixed-cohort-r10d]
+    branches: [fixed-cohort-r10e]
     paths:
       - .github/workflows/fixed-cohort-r10c.yml
       - scripts/fixed_cohort_r10c.py
@@ -49,42 +49,45 @@ jobs:
           df -h "$work"
           /usr/bin/time -v Rscript --vanilla scripts/external_mapping_input_r10b.R all "$work/external.rds" "$work" "$work/discovery.h5ad"
           sha256sum --check "$work/frozen.sha256"
+          echo "54673207b4b560ff03b2aa5b2bd7a08e5e0dcf18c2c3ee1a1dd029cdd877dd7a  $work/frozen_predictions.npz" | sha256sum --check
+          echo "54b17e47ac0b4a3b69a55b8f5a0fb9fec4a957da04fa886af45ed1c5aae64e26  $work/frozen_external_partition.npz" | sha256sum --check
           /usr/bin/time -v python scripts/fixed_cohort_r10c.py evaluate --work "$work"
           cat > "$work/recipient.pem" <<'CERT'
           -----BEGIN CERTIFICATE-----
-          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
+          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
+          W04dgGx58/fKwQuWNHj0exCLU8Ruq6PqbIu2
           -----END CERTIFICATE-----
           CERT
+          test "$(openssl x509 -in "$work/recipient.pem" -noout -fingerprint -sha256 | cut -d= -f2)" = "42:09:87:CC:B6:FD:6D:00:8B:AF:92:24:52:8A:04:0B:F7:5C:8E:92:0A:69:D3:1C:C6:EA:7A:87:57:B2:00:F5"
           mkdir -p transfer
-          openssl cms -encrypt -aes-256-gcm -binary -in "$work/aggregate_report.json" -outform DER -out transfer/aggregate_report_r10d.cms -recip "$work/recipient.pem"
-          sha256sum transfer/aggregate_report_r10d.cms
+          openssl cms -encrypt -aes-256-gcm -binary -in "$work/aggregate_report.json" -outform DER -out transfer/aggregate_report_r10e.cms -recip "$work/recipient.pem"
+          sha256sum transfer/aggregate_report_r10e.cms
           echo "Only encrypted aggregate research metrics exported; no HPAP donor-level or expression data transferred."
       - uses: actions/upload-artifact@v4
         with:
-          name: encrypted-aggregate-report-r10d
-          path: transfer/aggregate_report_r10d.cms
+          name: encrypted-aggregate-report-r10e
+          path: transfer/aggregate_report_r10e.cms
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 14
           compression-level: 0
