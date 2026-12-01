@@ -28,5 +28,22 @@ if(stage=="schema"){
   # Keep pseudonymous donor indices inside the ephemeral runner only.
   meta <- data.frame(donor=match(lib[keep],sort(unique(lib[keep]))),diagnosis=dx[keep])
   write.table(meta,file.path(work,"mapping_meta.tsv"),sep="\t",quote=FALSE,row.names=FALSE)
+  writeLines(rownames(m)[keep],file.path(work,"mapping_cell_order.txt"))
   cat("Mapping-only matrix exported inside temporary workspace. No outcome-gene values exported.\n")
+} else if(stage=="outcome"){
+  stopifnot(file.exists(file.path(work,"freeze.json")),
+            file.exists(file.path(work,"frozen_predictions.npz")),
+            file.exists(file.path(work,"frozen_external_partition.npz")))
+  stopifnot(identical(readLines(file.path(work,"mapping_cell_order.txt")),rownames(m)[keep]))
+  features <- readLines(file.path(work,"outcome_features.txt"))
+  mapping <- readLines(file.path(work,"mapping_features.txt"))
+  stopifnot(length(features)==17633L,!anyDuplicated(features),all(features %in% rownames(a)),length(intersect(mapping,features))==0L)
+  v <- a[match(features,rownames(a)),which(keep),drop=FALSE]
+  stopifnot(inherits(v,"dgCMatrix"),all(is.finite(v@x)),all(v@x>=0),all(v@x==round(v@x)))
+  writeBin(v@p,file.path(work,"B_p.bin"),size=4,endian="little")
+  writeBin(v@i,file.path(work,"B_i.bin"),size=4,endian="little")
+  writeBin(v@x,file.path(work,"B_x.bin"),size=8,endian="little")
+  writeLines(rownames(v),file.path(work,"outcome_features_actual.txt"))
+  writeLines(colnames(v),file.path(work,"outcome_cell_order.txt"))
+  cat("Outcome panel extracted only into temporary runner workspace.\n")
 } else stop("unknown stage")
