@@ -1,7 +1,7 @@
-name: Fixed cohort research validation
+name: Fixed cohort research validation R10d
 on:
   push:
-    branches: [fixed-cohort-r10c]
+    branches: [fixed-cohort-r10d]
     paths:
       - .github/workflows/fixed-cohort-r10c.yml
       - scripts/fixed_cohort_r10c.py
@@ -35,6 +35,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends r-base-core r-cran-seuratobject
           Rscript --vanilla -e 'invisible(parse(file="scripts/external_mapping_input_r10b.R"))'
+          Rscript --vanilla scripts/external_mapping_input_r10b.R smoke
       - name: Freeze discovery predictions before fixed cohort outcome evaluation
         shell: bash
         run: |
@@ -44,16 +45,11 @@ jobs:
           curl --fail --location --retry 2 --connect-timeout 30 --max-time 900 --max-filesize 3500000000 --silent --show-error https://datasets.cellxgene.cziscience.com/faacd98e-af54-459d-8a7a-74427766bc81.h5ad -o "$work/discovery.h5ad"
           curl --fail --location --retry 2 --connect-timeout 30 --max-time 900 --max-filesize 3500000000 --silent --show-error https://islet-hpap.s3.us-west-2.amazonaws.com/hpap_islet_scRNAseq.rds -o "$work/external.rds"
           echo "bd9222a987eee080cb3cf6663d780ecff974df0e4f1a8d281314a17551244367  $work/external.rds" | sha256sum --check
-          Rscript --vanilla scripts/external_mapping_input_r10b.R schema "$work/external.rds" "$work"
-          python scripts/common_panel_r10b.py reference --source "$work/discovery.h5ad" --work "$work"
-          Rscript --vanilla scripts/external_mapping_input_r10b.R mapping "$work/external.rds" "$work"
-          python scripts/fixed_cohort_r10c.py freeze --source "$work/discovery.h5ad" --work "$work"
-          python scripts/fixed_cohort_r10c.py prepare --work "$work"
-          sha256sum "$work/freeze.json" "$work/frozen_predictions.npz" "$work/frozen_external_partition.npz" > "$work/frozen.sha256"
-          cat "$work/frozen.sha256"
-          Rscript --vanilla scripts/external_mapping_input_r10b.R outcome "$work/external.rds" "$work"
+          free -h
+          df -h "$work"
+          /usr/bin/time -v Rscript --vanilla scripts/external_mapping_input_r10b.R all "$work/external.rds" "$work" "$work/discovery.h5ad"
           sha256sum --check "$work/frozen.sha256"
-          python scripts/fixed_cohort_r10c.py evaluate --work "$work"
+          /usr/bin/time -v python scripts/fixed_cohort_r10c.py evaluate --work "$work"
           cat > "$work/recipient.pem" <<'CERT'
           -----BEGIN CERTIFICATE-----
           MIIEOzCCAqOgAwIBAgIUdZDCiykoWCwWF9iIix7RpVDhjoQwDQYJKoZIhvcNAQEL
@@ -82,13 +78,13 @@ jobs:
           -----END CERTIFICATE-----
           CERT
           mkdir -p transfer
-          openssl cms -encrypt -aes-256-gcm -binary -in "$work/aggregate_report.json" -outform DER -out transfer/aggregate_report_r10c.cms -recip "$work/recipient.pem"
-          sha256sum transfer/aggregate_report_r10c.cms
+          openssl cms -encrypt -aes-256-gcm -binary -in "$work/aggregate_report.json" -outform DER -out transfer/aggregate_report_r10d.cms -recip "$work/recipient.pem"
+          sha256sum transfer/aggregate_report_r10d.cms
           echo "Only encrypted aggregate research metrics exported; no HPAP donor-level or expression data transferred."
       - uses: actions/upload-artifact@v4
         with:
-          name: encrypted-aggregate-report-r10c
-          path: transfer/aggregate_report_r10c.cms
+          name: encrypted-aggregate-report-r10d
+          path: transfer/aggregate_report_r10d.cms
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
