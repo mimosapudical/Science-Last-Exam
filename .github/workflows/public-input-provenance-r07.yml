@@ -1,0 +1,45 @@
+name: Public input provenance check
+on:
+  push:
+    branches: [data-provenance-r07]
+    paths: [.github/workflows/public-input-provenance-r07.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify-public-input:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install HDF5 reader
+        run: python -m pip install 'numpy==2.2.6' 'h5py==3.13.0'
+      - name: Acquire public source and inspect schema only
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          url='https://datasets.cellxgene.cziscience.com/faacd98e-af54-459d-8a7a-74427766bc81.h5ad'
+          curl --fail --location --retry 2 --connect-timeout 30 --max-time 600 --max-filesize 3500000000 --silent --show-error "$url" -o "$work/input.h5ad"
+          sha256sum "$work/input.h5ad"
+          stat -c 'bytes=%s' "$work/input.h5ad"
+          python - "$work/input.h5ad" <<'PY'
+          import sys
+          import h5py
+          with h5py.File(sys.argv[1], "r") as f:
+              assert "obs" in f and "var" in f and "X" in f
+              def shape(x):
+                  return tuple(int(n) for n in (x.shape if isinstance(x,h5py.Dataset) else x.attrs["shape"]))
+              obs=f["obs"]
+              print("X_shape:",shape(f["X"]))
+              print("raw_X_shape:",shape(f["raw/X"]) if "raw/X" in f else None)
+              print("obs_field_names:", sorted(obs.keys()))
+              print("var_field_names:", sorted(f["var"].keys()))
+              assert shape(f["X"])[0] == 99029, "Unexpected cell count: review dataset version"
+              assert "Clusters" in obs and "Islet" in obs and "disease" in obs, "Required metadata absent"
+              assert "raw/X" in f, "Raw count matrix unavailable"
+          PY
+          echo 'Public input schema check completed; no cell-level data, reference results, or validation cohort was published.'
