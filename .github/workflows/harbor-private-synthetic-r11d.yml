@@ -1,0 +1,106 @@
+name: R11d private synthetic Harbor oracle
+on:
+  push:
+    branches: [harbor-private-synthetic-r11d]
+    paths: [.github/r11d-synthetic-run.txt]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sle-r11d-private-synthetic
+  cancel-in-progress: false
+jobs:
+  synthetic:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/harbor-private-synthetic-r11d'
+    environment: sle-r11d-synthetic
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Install pinned Harbor
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check harbor==0.23.0
+          harbor --version
+      - name: Validate and privately stage exact synthetic task payload
+        env:
+          SYNTHETIC_PAYLOAD_B64: ${{ secrets.SLE_R11D_SYNTHETIC_PAYLOAD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python - <<'PY'
+          import os, base64, hashlib, io, json, zipfile
+          from pathlib import Path
+          def main():
+              payload = os.environ.pop("SYNTHETIC_PAYLOAD_B64", "")
+              if not payload:
+                  raise ValueError("missing secret")
+              raw = base64.b64decode(payload.strip(), validate=True)
+              assert hashlib.sha256(raw).hexdigest() == "494bf06183b5931a20cf0b2de2053be6f3d79ba325c2132e2cebf386af2d1b4c"
+              allowed = {"instruction.md", "task.toml", "environment/Dockerfile",
+                         "environment/data/reference.npz", "solution/solve.sh", "solution/solve.py",
+                         "tests/Dockerfile", "tests/grade.py", "tests/test.sh",
+                         "tests/data/reference.npz", "tests/data/target.npz", "staging_manifest.json"}
+              expected = {f"{mode}/task/{p}" for mode in ("conditional", "composition") for p in allowed}
+              work = Path(os.environ["RUNNER_TEMP"]) / "sle-r11d-private"
+              work.mkdir(mode=0o700, exist_ok=False)
+              with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                  assert len(z.namelist()) == len(expected) and set(z.namelist()) == expected
+                  assert sum(i.file_size for i in z.infolist()) < 4_000_000
+                  for mode in ("conditional", "composition"):
+                      prefix = mode + "/task/"
+                      manifest = json.loads(z.read(prefix + "staging_manifest.json"))
+                      assert manifest["synthetic"] is True and manifest["source_hashes"] == {}
+                      assert manifest["permission_record_sha256"] is None
+                      for p, key in [("environment/data/reference.npz", "reference_sha256"), ("tests/data/reference.npz", "reference_sha256"), ("tests/data/target.npz", "target_sha256")]:
+                          assert hashlib.sha256(z.read(prefix+p)).hexdigest() == manifest[key]
+                  for n in sorted(expected):
+                      p = work / n
+                      p.parent.mkdir(parents=True, exist_ok=True)
+                      p.write_bytes(z.read(n))
+                      if n.endswith(".sh"): p.chmod(0o700)
+              print("SYNTHETIC_PAYLOAD_VERIFIED")
+          try:
+              main()
+          except Exception:
+              raise SystemExit("Private payload verification failed; no confidential diagnostics printed.") from None
+          PY
+      - name: Run six private synthetic Harbor oracle trials
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/sle-r11d-private"
+          total=0
+          for fixture in conditional composition; do
+            for trial in 1 2 3; do
+              total=$((total+1))
+              if ! harbor run -p "$work/$fixture/task" -a oracle -n 1 -o "$work/jobs" --job-name "synthetic_$total" > "$work/run_$total.log" 2>&1; then
+                echo "Trial $total: Harbor execution failed; private logs suppressed."
+                exit 1
+              fi
+              python - "$work/jobs/synthetic_$total" "$total" <<'PY'
+          import json,sys
+          from pathlib import Path
+          try:
+              root = Path(sys.argv[1])
+              trials = []
+              for p in root.rglob("result.json"):
+                  d = json.loads(p.read_text())
+                  if "trial_name" in d and "task_name" in d:
+                      trials.append(d)
+              assert len(trials) == 1
+              d = trials[0]
+              assert d.get("exception_info") is None
+              assert d.get("verifier_environment_mode") == "separate"
+              assert d["verifier_result"]["rewards"]["reward"] == 1
+          except Exception:
+              raise SystemExit("Trial verification failed; private details suppressed.") from None
+          print(f"Trial {sys.argv[2]}: reward=1, separate verifier, no exception")
+          PY
+            done
+          done
+          test "$total" = 6
+          echo "PRIVATE_SYNTHETIC_HARBOR_ORACLE_PASS 6/6"
+      - name: Remove private task and logs
+        if: always()
+        run: |
+          rm -rf -- "$RUNNER_TEMP/sle-r11d-private"
