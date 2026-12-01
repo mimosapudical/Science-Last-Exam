@@ -1,0 +1,63 @@
+name: Encrypted public-input summary
+on:
+  push:
+    branches: [data-provenance-r07]
+    paths: [.github/workflows/encrypted-input-summary-r07.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'numpy==2.2.6' 'h5py==3.13.0' 'scipy==1.15.3'
+      - name: Download, aggregate, encrypt
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --location --retry 2 --connect-timeout 30 --max-time 600 --max-filesize 3500000000 --silent --show-error https://datasets.cellxgene.cziscience.com/faacd98e-af54-459d-8a7a-74427766bc81.h5ad -o "$work/input.h5ad"
+          python scripts/public_input_summary_r07.py "$work/input.h5ad" "$work/input_summary.npz"
+          cat > "$work/recipient.pem" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEOzCCAqOgAwIBAgIUdZDCiykoWCwWF9iIix7RpVDhjoQwDQYJKoZIhvcNAQEL
+          BQAwLTErMCkGA1UEAwwiU0xFIHJlc2VhcmNoIGFydGlmYWN0IHRyYW5zZmVyIHIw
+          NzAeFw0yNjEyMDExMDExNTFaFw0yNjEyMzExMDExNTFaMC0xKzApBgNVBAMMIlNM
+          RSByZXNlYXJjaCBhcnRpZmFjdCB0cmFuc2ZlciByMDcwggGiMA0GCSqGSIb3DQEB
+          AQUAA4IBjwAwggGKAoIBgQDUFApVVqoRPJLNu224fdvzchlfytOtw++J+4aOu8Yz
+          2w8copCK/bgMgv4893UvALYLU8P1QZSTIkDGd2o9yYgYO3b3O+aj2RqyRLALZ2YI
+          JMd+52xvayJI+n82M9WQ5m2GrwAedAL/slUW9i/xNyyql/ezeMauSdD/Usv372t+
+          mXxkBHCWIznNVWDbd/2NBT8+6c4nrOScasqdWk1eY09jplJa+1ZXEBYzWMPzFDfz
+          ZPebB6DUDekY8lOet2ipZpxFIELK9ohU3AZQUycFrlHraWPNWl0R5jcvhf4BSyxO
+          d0Xdv6bDADSRnbCHCFx5RwRZGwwVl6olkPVAmVulDOCUQswZef7C166kKYuZQzdU
+          cd7oxDFaWZNm+Ff0yQsaHuFeF3y2UwdzCFbqNDab/fMI8wSzYoe0w+9ayPNMdid4
+          t+EjhrSxkn/kkS8jbfyTdIuKoFRlV9OfnVNOksMxOxFVBtj0fpfRLz+nIhgWax9D
+          MqNSl4XtlopAlL6xxH0l3N8CAwEAAaNTMFEwHQYDVR0OBBYEFF+UQquSSHeJq04t
+          fLy4PI+e12FhMB8GA1UdIwQYMBaAFF+UQquSSHeJq04tfLy4PI+e12FhMA8GA1Ud
+          EwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAKMGoO//8TyNvDqYjwCd4Q0m
+          ZuGBo6+uymeRfO10ufYhvnpd4qdhr7S3i6hoK1QWbyVqT20BmsLrrId9eooKwB3j
+          n37Dkji8HCvu+tdXYb427AYi2/+U1dybzBN28tlJGT/36IkQkf1TKnKsTo1/6M81
+          2vQu+4u5cItqtvf8xq/WTkKUDLHG8Px40LO2nHBzST4TNBhiMQu5MtBXBeZDq7mj
+          qROvPwVIpRG3KwZfjL45fhgSIsg63YX0AYvHKnYxkvKfzXaQZRHtT7LjV4liDocy
+          VKAwd4n/08r8dAVy50zVPwCpAz6Og0jTz/aqGb74xGB5dabyFdS2NBhrntkJPiAP
+          HCpHsOX35Yh2XMRujq1En08ylIwysV6FnK3KxeqKHSpTzCBkxmarTQ2PdLoxX7LQ
+          qrURDVORZxtcrU9dGFEbW8Yd7x8PHLKSx+nx29lb+ZFD+Hp96ZMy3bBDqjB4ISJC
+          Hjgc0qjpKowR5Ce7Lf7SrVPU0XlgQhelmXk1yQrEsw==
+          -----END CERTIFICATE-----
+          CERT
+          mkdir -p transfer
+          openssl cms -encrypt -aes-256-gcm -binary -in "$work/input_summary.npz" -outform DER -out transfer/input_summary_r07.cms -recip "$work/recipient.pem"
+          sha256sum transfer/input_summary_r07.cms
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-input-summary-r07
+          path: transfer/input_summary_r07.cms
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
