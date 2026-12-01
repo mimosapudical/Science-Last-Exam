@@ -1,0 +1,37 @@
+name: Reference mapping qualification
+on:
+  push:
+    branches: [state-mapping-r09]
+    paths:
+      - .github/workflows/reference-mapping-r09.yml
+      - scripts/state_mapping_r09.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  discovery-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OPENBLAS_NUM_THREADS: '2'
+      OMP_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'numpy==2.2.6' 'h5py==3.13.0' 'scipy==1.15.3' 'scikit-learn==1.6.1'
+      - name: Compile and synthetic donor-split smoke test
+        run: |
+          python -m compileall -q scripts/state_mapping_r09.py
+          python scripts/state_mapping_r09.py --smoke
+          git diff --check HEAD^ HEAD
+      - name: Discovery-only mapping feasibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --location --retry 2 --connect-timeout 30 --max-time 600 --max-filesize 3500000000 --silent --show-error https://datasets.cellxgene.cziscience.com/faacd98e-af54-459d-8a7a-74427766bc81.h5ad -o "$work/input.h5ad"
+          python scripts/state_mapping_r09.py --source "$work/input.h5ad"
+          echo 'Qualification only; HPAP expression not accessed. No outcome profiles or reference model exported.'
