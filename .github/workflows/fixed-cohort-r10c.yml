@@ -32,8 +32,22 @@ jobs:
           git diff --check eb46a01975f210d45ff761a976e8c61aad0697f4 HEAD
       - name: Install Seurat reader
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends r-base-core r-cran-seuratobject
+          set -euo pipefail
+          # Retain successful package downloads between attempts; do not ignore missing archives.
+          apt_opts=(-o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
+          installed=0
+          for attempt in 1 2 3; do
+            echo "Seurat dependency install attempt $attempt/3"
+            if sudo apt-get "${apt_opts[@]}" update -qq -o APT::Update::Error-Mode=any &&
+               sudo apt-get "${apt_opts[@]}" install -y --download-only --no-install-recommends r-base-core=4.5.2-1ubuntu2 r-cran-seuratobject=5.3.0-2 &&
+               sudo apt-get install -y --no-download --no-install-recommends r-base-core=4.5.2-1ubuntu2 r-cran-seuratobject=5.3.0-2; then
+              installed=1
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep "$((attempt * 10))"; fi
+          done
+          test "$installed" = 1
+          dpkg-query -W r-base-core r-cran-seuratobject
           Rscript --vanilla -e 'invisible(parse(file="scripts/external_mapping_input_r10b.R"))'
           Rscript --vanilla scripts/external_mapping_input_r10b.R smoke
       - name: Freeze discovery predictions before fixed cohort outcome evaluation
@@ -81,13 +95,13 @@ jobs:
           CERT
           test "$(openssl x509 -in "$work/recipient.pem" -noout -fingerprint -sha256 | cut -d= -f2)" = "42:09:87:CC:B6:FD:6D:00:8B:AF:92:24:52:8A:04:0B:F7:5C:8E:92:0A:69:D3:1C:C6:EA:7A:87:57:B2:00:F5"
           mkdir -p transfer
-          openssl cms -encrypt -aes-256-gcm -binary -in "$work/aggregate_report.json" -outform DER -out transfer/aggregate_report_r10e.cms -recip "$work/recipient.pem"
-          sha256sum transfer/aggregate_report_r10e.cms
+          openssl cms -encrypt -aes-256-gcm -binary -in "$work/aggregate_report.json" -outform DER -out transfer/aggregate_report_r10e_retry02.cms -recip "$work/recipient.pem"
+          sha256sum transfer/aggregate_report_r10e_retry02.cms
           echo "Only encrypted aggregate research metrics exported; no HPAP donor-level or expression data transferred."
       - uses: actions/upload-artifact@v4
         with:
-          name: encrypted-aggregate-report-r10e
-          path: transfer/aggregate_report_r10e.cms
+          name: encrypted-aggregate-report-r10e-retry02
+          path: transfer/aggregate_report_r10e_retry02.cms
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
