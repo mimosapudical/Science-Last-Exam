@@ -1,0 +1,57 @@
+name: External source metadata preflight
+on:
+  push:
+    branches: [validation-preflight-r10]
+    paths: [.github/workflows/external-source-preflight-r10.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  metadata-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Inspect public catalog and source headers only
+        run: |
+          python - <<'PY'
+          import json, re, urllib.request, urllib.error
+          from html.parser import HTMLParser
+          def get(url,method="GET",cap=50000000):
+              req=urllib.request.Request(url,method=method,headers={"User-Agent":"SLE-source-metadata-preflight/1.0"})
+              with urllib.request.urlopen(req,timeout=90) as r:
+                  if method=="HEAD":
+                      return {"status":r.status,"length":r.headers.get("Content-Length"),"etag":r.headers.get("ETag"),"last_modified":r.headers.get("Last-Modified"),"type":r.headers.get("Content-Type")}
+                  data=r.read(cap+1)
+                  if len(data)>cap: raise ValueError("response exceeded metadata budget")
+                  return data
+          class Links(HTMLParser):
+              def __init__(self): super().__init__(); self.links=[]
+              def handle_starttag(self,tag,attrs):
+                  if tag=="a": self.links.extend(v for k,v in attrs if k=="href" and v)
+          result={"status":"METADATA_ONLY","source_doi":"10.2337/db23-0130","expected_cells":192203,"expected_donors":65}
+          try:
+              url="https://www.gaultonlab.org/pages/Islet_expression_HPAP/"
+              p=Links(); p.feed(get(url,cap=3000000).decode())
+              result["author_source_links"]=[x for x in p.links if any(y in x.lower() for y in ("cellxgene","dropbox","islet-hpap","cmdga","hpap-scrna"))]
+          except Exception as e: result["author_page_error"]=str(e)
+          try:
+              result["rds_headers"]=get("https://islet-hpap.s3.us-west-2.amazonaws.com/hpap_islet_scRNAseq.rds","HEAD")
+          except Exception as e: result["rds_header_error"]=str(e)
+          try:
+              a=json.loads(get("https://api.cellxgene.cziscience.com/curation/v1/datasets"))
+              if not isinstance(a,list): a=a.get("datasets",[])
+              matches=[]
+              for d in a:
+                  metadata=" ".join(str(d.get(k,"")) for k in ("title","collection_name","collection_doi","doi","name","publisher_metadata")).lower()
+                  if "db23-0130" in metadata or d.get("cell_count")==192203 or ("pancrea" in metadata and ("hpap" in metadata or "elgamal" in metadata)):
+                      matches.append({k:d.get(k) for k in ("title","collection_name","collection_id","dataset_id","dataset_version_id","cell_count","collection_doi","schema_version","assets") if k in d})
+              result["catalog_matches"]=matches
+          except Exception as e: result["catalog_error"]=str(e)
+          print(json.dumps(result,indent=2))
+          if not result.get("rds_headers") and not result.get("catalog_matches"):
+              raise SystemExit("No source metadata acquired")
+          PY
+          echo "No expression matrices downloaded, read, or analyzed."
