@@ -1,0 +1,56 @@
+name: External cohort schema inspection
+on:
+  push:
+    branches: [validation-preflight-r10]
+    paths: [.github/workflows/external-schema-r10.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Install Seurat object reader
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends r-base-core r-cran-seuratobject
+      - name: Acquire pinned public RDS and inspect metadata only
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          url='https://islet-hpap.s3.us-west-2.amazonaws.com/hpap_islet_scRNAseq.rds'
+          curl --fail --location --retry 2 --connect-timeout 30 --max-time 900 --max-filesize 3500000000 --silent --show-error -D "$work/headers" "$url" -o "$work/input.rds"
+          test "$(stat -c '%s' "$work/input.rds")" = 3218528331
+          grep -qi '112f4e6826505804f100de1f471b25f7-188' "$work/headers"
+          sha256sum "$work/input.rds"
+          Rscript --vanilla - "$work/input.rds" <<'RS'
+          suppressPackageStartupMessages(library(SeuratObject))
+          x <- readRDS(commandArgs(trailingOnly=TRUE)[1])
+          stopifnot(inherits(x,"Seurat"))
+          m <- x@meta.data
+          cat("object_class:",class(x),"\n")
+          cat("object_version:",as.character(x@version),"\n")
+          cat("metadata_dimensions:",dim(m),"\n")
+          cat("metadata_fields:",paste(names(m),collapse="|"),"\n")
+          stopifnot(all(c("library","condition2","cell_type") %in% names(m)))
+          stopifnot(!anyNA(m[,c("library","condition2","cell_type")]))
+          cat("library_count:",length(unique(m$library)),"\n")
+          cat("cell_type_vocabulary:",paste(sort(unique(m$cell_type)),collapse="|"),"\n")
+          cat("condition_vocabulary:",paste(sort(unique(m$condition2)),collapse="|"),"\n")
+          beta <- m[m$cell_type %in% c("Beta_1","Beta_2"),,drop=FALSE]
+          stopifnot(nrow(beta)>0)
+          print(table(beta$condition2))
+          # Library IDs are a candidate donor key, not automatically proven to be donors.
+          print(tapply(beta$library,beta$condition2,function(z)length(unique(z))))
+          cat("assays:",paste(names(x@assays),collapse="|"),"\n")
+          stopifnot("RNA" %in% names(x@assays))
+          counts <- x@assays[["RNA"]]@counts
+          cat("RNA_count_class:",class(counts),"\n")
+          cat("RNA_count_dimensions:",dim(counts),"\n")
+          cat("unique_feature_names:",length(unique(rownames(counts))),"\n")
+          stopifnot(ncol(counts)==nrow(m),identical(colnames(counts),rownames(m)),!anyDuplicated(rownames(counts)))
+          cat("No expression values or donor IDs printed; only object dimensions, label vocabulary and aggregate support.\n")
+          RS
