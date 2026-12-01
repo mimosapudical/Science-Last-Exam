@@ -1,0 +1,37 @@
+name: R11c synthetic Harbor preflight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Record public runner capability
+        run: |
+          set -euo pipefail
+          uname -a
+          grep -E 'CONFIG_NFT_FIB_INET=(y|m)' /boot/config-$(uname -r) || true
+          docker version
+      - name: Install the public Harbor CLI only
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check 'harbor==0.23.0'
+          harbor --version
+          harbor run --help
+      - name: Exercise offline Docker isolation with synthetic data only
+        run: |
+          set -euo pipefail
+          docker run --rm --network none alpine:3.20 sh -ec '
+            test ! -e /var/run/docker.sock
+            ! wget -q -T 2 https://1.1.1.1
+          '
+      - name: Scope assertion
+        run: |
+          set -euo pipefail
+          echo "No author kit, donor metadata, real data, oracle, grader, or artifact is present in this workflow."
+          echo "This is a public capability preflight, not a Harbor oracle result."
