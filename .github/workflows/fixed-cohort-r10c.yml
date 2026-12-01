@@ -1,0 +1,94 @@
+name: Fixed cohort research validation
+on:
+  push:
+    branches: [fixed-cohort-r10c]
+    paths:
+      - .github/workflows/fixed-cohort-r10c.yml
+      - scripts/fixed_cohort_r10c.py
+      - scripts/external_mapping_input_r10b.R
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      OPENBLAS_NUM_THREADS: '2'
+      OMP_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'numpy==2.2.6' 'h5py==3.13.0' 'scipy==1.15.3' 'scikit-learn==1.6.1'
+      - name: Verify code and synthetic smoke
+        run: |
+          python -m compileall -q scripts/common_panel_r10b.py scripts/fixed_cohort_r10c.py
+          python scripts/common_panel_r10b.py smoke
+          python scripts/fixed_cohort_r10c.py smoke
+          git diff --check eb46a01975f210d45ff761a976e8c61aad0697f4 HEAD
+      - name: Install Seurat reader
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends r-base-core r-cran-seuratobject
+          Rscript --vanilla -e 'invisible(parse(file="scripts/external_mapping_input_r10b.R"))'
+      - name: Freeze discovery predictions before fixed cohort outcome evaluation
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --location --retry 2 --connect-timeout 30 --max-time 900 --max-filesize 3500000000 --silent --show-error https://datasets.cellxgene.cziscience.com/faacd98e-af54-459d-8a7a-74427766bc81.h5ad -o "$work/discovery.h5ad"
+          curl --fail --location --retry 2 --connect-timeout 30 --max-time 900 --max-filesize 3500000000 --silent --show-error https://islet-hpap.s3.us-west-2.amazonaws.com/hpap_islet_scRNAseq.rds -o "$work/external.rds"
+          echo "bd9222a987eee080cb3cf6663d780ecff974df0e4f1a8d281314a17551244367  $work/external.rds" | sha256sum --check
+          Rscript --vanilla scripts/external_mapping_input_r10b.R schema "$work/external.rds" "$work"
+          python scripts/common_panel_r10b.py reference --source "$work/discovery.h5ad" --work "$work"
+          Rscript --vanilla scripts/external_mapping_input_r10b.R mapping "$work/external.rds" "$work"
+          python scripts/fixed_cohort_r10c.py freeze --source "$work/discovery.h5ad" --work "$work"
+          python scripts/fixed_cohort_r10c.py prepare --work "$work"
+          sha256sum "$work/freeze.json" "$work/frozen_predictions.npz" "$work/frozen_external_partition.npz" > "$work/frozen.sha256"
+          cat "$work/frozen.sha256"
+          Rscript --vanilla scripts/external_mapping_input_r10b.R outcome "$work/external.rds" "$work"
+          sha256sum --check "$work/frozen.sha256"
+          python scripts/fixed_cohort_r10c.py evaluate --work "$work"
+          cat > "$work/recipient.pem" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEOzCCAqOgAwIBAgIUdZDCiykoWCwWF9iIix7RpVDhjoQwDQYJKoZIhvcNAQEL
+          BQAwLTErMCkGA1UEAwwiU0xFIHJlc2VhcmNoIGFydGlmYWN0IHRyYW5zZmVyIHIw
+          NzAeFw0yNjEyMDExMDExNTFaFw0yNjEyMzExMDExNTFaMC0xKzApBgNVBAMMIlNM
+          RSByZXNlYXJjaCBhcnRpZmFjdCB0cmFuc2ZlciByMDcwggGiMA0GCSqGSIb3DQEB
+          AQUAA4IBjwAwggGKAoIBgQDUFApVVqoRPJLNu224fdvzchlfytOtw++J+4aOu8Yz
+          2w8copCK/bgMgv4893UvALYLU8P1QZSTIkDGd2o9yYgYO3b3O+aj2RqyRLALZ2YI
+          JMd+52xvayJI+n82M9WQ5m2GrwAedAL/slUW9i/xNyyql/ezeMauSdD/Usv372t+
+          mXxkBHCWIznNVWDbd/2NBT8+6c4nrOScasqdWk1eY09jplJa+1ZXEBYzWMPzFDfz
+          ZPebB6DUDekY8lOet2ipZpxFIELK9ohU3AZQUycFrlHraWPNWl0R5jcvhf4BSyxO
+          d0Xdv6bDADSRnbCHCFx5RwRZGwwVl6olkPVAmVulDOCUQswZef7C166kKYuZQzdU
+          cd7oxDFaWZNm+Ff0yQsaHuFeF3y2UwdzCFbqNDab/fMI8wSzYoe0w+9ayPNMdid4
+          t+EjhrSxkn/kkS8jbfyTdIuKoFRlV9OfnVNOksMxOxFVBtj0fpfRLz+nIhgWax9D
+          MqNSl4XtlopAlL6xxH0l3N8CAwEAAaNTMFEwHQYDVR0OBBYEFF+UQquSSHeJq04t
+          fLy4PI+e12FhMB8GA1UdIwQYMBaAFF+UQquSSHeJq04tfLy4PI+e12FhMA8GA1Ud
+          EwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAKMGoO//8TyNvDqYjwCd4Q0m
+          ZuGBo6+uymeRfO10ufYhvnpd4qdhr7S3i6hoK1QWbyVqT20BmsLrrId9eooKwB3j
+          n37Dkji8HCvu+tdXYb427AYi2/+U1dybzBN28tlJGT/36IkQkf1TKnKsTo1/6M81
+          2vQu+4u5cItqtvf8xq/WTkKUDLHG8Px40LO2nHBzST4TNBhiMQu5MtBXBeZDq7mj
+          qROvPwVIpRG3KwZfjL45fhgSIsg63YX0AYvHKnYxkvKfzXaQZRHtT7LjV4liDocy
+          VKAwd4n/08r8dAVy50zVPwCpAz6Og0jTz/aqGb74xGB5dabyFdS2NBhrntkJPiAP
+          HCpHsOX35Yh2XMRujq1En08ylIwysV6FnK3KxeqKHSpTzCBkxmarTQ2PdLoxX7LQ
+          qrURDVORZxtcrU9dGFEbW8Yd7x8PHLKSx+nx29lb+ZFD+Hp96ZMy3bBDqjB4ISJC
+          Hjgc0qjpKowR5Ce7Lf7SrVPU0XlgQhelmXk1yQrEsw==
+          -----END CERTIFICATE-----
+          CERT
+          mkdir -p transfer
+          openssl cms -encrypt -aes-256-gcm -binary -in "$work/aggregate_report.json" -outform DER -out transfer/aggregate_report_r10c.cms -recip "$work/recipient.pem"
+          sha256sum transfer/aggregate_report_r10c.cms
+          echo "Only encrypted aggregate research metrics exported; no HPAP donor-level or expression data transferred."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-aggregate-report-r10c
+          path: transfer/aggregate_report_r10c.cms
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
