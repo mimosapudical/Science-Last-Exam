@@ -1,0 +1,50 @@
+name: Common panel transfer qualification
+on:
+  push:
+    branches: [common-panel-r10b]
+    paths:
+      - .github/workflows/common-panel-r10b.yml
+      - scripts/common_panel_r10b.py
+      - scripts/external_mapping_input_r10b.R
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OPENBLAS_NUM_THREADS: '2'
+      OMP_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'numpy==2.2.6' 'h5py==3.13.0' 'scipy==1.15.3' 'scikit-learn==1.6.1'
+      - name: Verify code and synthetic smoke
+        run: |
+          python -m compileall -q scripts/common_panel_r10b.py
+          python scripts/common_panel_r10b.py smoke
+          git diff --check 21132003f3650bcbca6402552a3f28048f7ad399 HEAD
+      - name: Install Seurat reader
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends r-base-core r-cran-seuratobject
+          Rscript --vanilla -e 'invisible(parse(file="scripts/external_mapping_input_r10b.R"))'
+      - name: Align features, requalify discovery model, check external mapping only
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --location --retry 2 --connect-timeout 30 --max-time 900 --max-filesize 3500000000 --silent --show-error https://datasets.cellxgene.cziscience.com/faacd98e-af54-459d-8a7a-74427766bc81.h5ad -o "$work/discovery.h5ad"
+          curl --fail --location --retry 2 --connect-timeout 30 --max-time 900 --max-filesize 3500000000 --silent --show-error https://islet-hpap.s3.us-west-2.amazonaws.com/hpap_islet_scRNAseq.rds -o "$work/external.rds"
+          echo "bd9222a987eee080cb3cf6663d780ecff974df0e4f1a8d281314a17551244367  $work/external.rds" | sha256sum --check
+          Rscript --vanilla scripts/external_mapping_input_r10b.R schema "$work/external.rds" "$work"
+          python scripts/common_panel_r10b.py reference --source "$work/discovery.h5ad" --work "$work"
+          Rscript --vanilla scripts/external_mapping_input_r10b.R mapping "$work/external.rds" "$work"
+          python scripts/common_panel_r10b.py target --work "$work"
+          echo "No external outcome expression analyzed; no donor-level data, weights or reference answers exported."
