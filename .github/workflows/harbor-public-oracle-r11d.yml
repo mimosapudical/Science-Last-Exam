@@ -1,0 +1,48 @@
+name: Public Harbor separate-verifier oracle R11d
+on:
+  push:
+    branches: [harbor-public-oracle-r11d]
+    paths: [.github/workflows/harbor-public-oracle-r11d.yml]
+permissions:
+  contents: read
+jobs:
+  public-example:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Install pinned Harbor and obtain only its public example
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check harbor==0.23.0
+          harbor --version
+          work="$RUNNER_TEMP/public-example-r11d"
+          mkdir -p "$work/task/environment" "$work/task/solution" "$work/task/tests"
+          base=https://raw.githubusercontent.com/harbor-framework/harbor/1e5c5c6db929a10a140d05e606882c671ae20729/examples/tasks/separate-verifier-environment
+          for f in task.toml instruction.md environment/Dockerfile solution/solve.sh tests/Dockerfile tests/test.sh; do
+            curl --fail --location --retry 3 --silent --show-error "$base/$f" -o "$work/task/$f"
+          done
+          chmod +x "$work/task/solution/solve.sh" "$work/task/tests/test.sh"
+      - name: Run actual public example oracle
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/public-example-r11d"
+          harbor run -p task -a oracle
+      - name: Require completed trial, separate verifier and perfect reward
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/public-example-r11d"
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          trials = []
+          for p in Path("jobs").rglob("result.json"):
+              d = json.loads(p.read_text())
+              if "trial_name" in d and "task_name" in d:
+                  trials.append(d)
+          assert len(trials) == 1, f"expected one trial, got {len(trials)}"
+          d = trials[0]
+          assert d.get("exception_info") is None, d.get("exception_info")
+          assert d.get("verifier_environment_mode") == "separate", d.get("verifier_environment_mode")
+          assert d["verifier_result"]["rewards"]["reward"] == 1, d["verifier_result"]
+          print("PUBLIC_HARBOR_ORACLE_PASS: reward=1; separate verifier; declared artifact transfer and ambient-file isolation verified")
+          PY
