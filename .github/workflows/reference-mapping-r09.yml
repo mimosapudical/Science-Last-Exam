@@ -17,6 +17,8 @@ jobs:
       OMP_NUM_THREADS: '2'
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -25,7 +27,7 @@ jobs:
         run: |
           python -m compileall -q scripts/state_mapping_r09.py
           python scripts/state_mapping_r09.py --smoke
-          git diff --check HEAD^ HEAD
+          git diff --check 227121813b71fe7842b405cbf614904cf4ac2314 HEAD
       - name: Discovery-only mapping feasibility
         shell: bash
         run: |
