@@ -1,6 +1,9 @@
 name: R11c synthetic Harbor preflight
 
 on:
+  push:
+    branches:
+      - codex/r11c-synthetic-harbor-preflight
   workflow_dispatch:
 
 permissions:
