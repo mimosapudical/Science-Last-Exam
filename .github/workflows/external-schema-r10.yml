@@ -25,7 +25,7 @@ jobs:
           curl --fail --location --retry 2 --connect-timeout 30 --max-time 900 --max-filesize 3500000000 --silent --show-error -D "$work/headers" "$url" -o "$work/input.rds"
           test "$(stat -c '%s' "$work/input.rds")" = 3218528331
           grep -qi '112f4e6826505804f100de1f471b25f7-188' "$work/headers"
-          sha256sum "$work/input.rds"
+          echo "bd9222a987eee080cb3cf6663d780ecff974df0e4f1a8d281314a17551244367  $work/input.rds" | sha256sum --check
           Rscript --vanilla - "$work/input.rds" <<'RS'
           suppressPackageStartupMessages(library(SeuratObject))
           x <- readRDS(commandArgs(trailingOnly=TRUE)[1])
@@ -35,16 +35,41 @@ jobs:
           cat("object_version:",as.character(x@version),"\n")
           cat("metadata_dimensions:",dim(m),"\n")
           cat("metadata_fields:",paste(names(m),collapse="|"),"\n")
-          stopifnot(all(c("library","condition2","cell_type") %in% names(m)))
-          stopifnot(!anyNA(m[,c("library","condition2","cell_type")]))
-          cat("library_count:",length(unique(m$library)),"\n")
-          cat("cell_type_vocabulary:",paste(sort(unique(m$cell_type)),collapse="|"),"\n")
-          cat("condition_vocabulary:",paste(sort(unique(m$condition2)),collapse="|"),"\n")
-          beta <- m[m$cell_type %in% c("Beta_1","Beta_2"),,drop=FALSE]
-          stopifnot(nrow(beta)>0)
-          print(table(beta$condition2))
-          # Library IDs are a candidate donor key, not automatically proven to be donors.
-          print(tapply(beta$library,beta$condition2,function(z)length(unique(z))))
+          # The distributed v4.1.2 object uses display names, not the
+          # intermediate names in the authors' preprocessing scripts.
+          fields <- c("Library","Diabetes Status","Cell Type","Cell Type Grouped")
+          stopifnot(all(fields %in% names(m)), !anyNA(m[,fields]), nrow(m)==192203L)
+          normalize_label <- function(z) tolower(gsub("[^[:alnum:]]","",trimws(as.character(z))))
+          inspect_labels <- function(meta) {
+            stopifnot(all(fields %in% names(meta)), !anyNA(meta[,fields]))
+            lib <- trimws(as.character(meta[["Library"]]))
+            dx <- trimws(as.character(meta[["Diabetes Status"]]))
+            detail <- normalize_label(meta[["Cell Type"]])
+            group <- normalize_label(meta[["Cell Type Grouped"]])
+            stopifnot(all(nzchar(lib)), all(nzchar(dx)))
+            # Recognize only explicit beta labels, not marker expression.
+            beta_detail <- detail %in% c("beta","beta1","beta2","betacell","betacells","betacell1","betacell2")
+            beta_group <- group %in% c("beta","betacell","betacells")
+            stopifnot(any(beta_group), identical(beta_detail,beta_group))
+            stopifnot(all(vapply(split(dx,lib),function(z)length(unique(z))==1L,logical(1))))
+            list(lib=lib,dx=dx,beta=beta_group)
+          }
+          # Regression: display names and explicit beta labels.
+          fixture <- data.frame("Library"=c("A","A","B"),"Diabetes Status"=c("ND","ND","T2D"),
+                                "Cell Type"=c("Beta_1","Alpha","Beta_2"),
+                                "Cell Type Grouped"=c("Beta","Alpha","Beta"),check.names=FALSE)
+          stopifnot(identical(inspect_labels(fixture)$beta,c(TRUE,FALSE,TRUE)))
+          fixture[["Cell Type Grouped"]][2] <- "Beta"
+          stopifnot(inherits(try(inspect_labels(fixture),silent=TRUE),"try-error"))
+          cat("metadata regression fixtures: PASS\n")
+          cat("cell_type_vocabulary:",paste(sort(unique(m[["Cell Type"]])),collapse="|"),"\n")
+          cat("grouped_type_vocabulary:",paste(sort(unique(m[["Cell Type Grouped"]])),collapse="|"),"\n")
+          cat("condition_vocabulary:",paste(sort(unique(m[["Diabetes Status"]])),collapse="|"),"\n")
+          labels <- inspect_labels(m)
+          cat("library_count:",length(unique(labels$lib)),"\n")
+          print(table(labels$dx[labels$beta]))
+          # Library IDs remain candidate donor identifiers until provenance is verified.
+          print(tapply(labels$lib[labels$beta],labels$dx[labels$beta],function(z)length(unique(z))))
           cat("assays:",paste(names(x@assays),collapse="|"),"\n")
           stopifnot("RNA" %in% names(x@assays))
           counts <- x@assays[["RNA"]]@counts
