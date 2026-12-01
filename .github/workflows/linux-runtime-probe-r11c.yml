@@ -1,0 +1,47 @@
+name: Linux offline-runtime capability probe
+on:
+  push:
+    branches: [linux-runtime-probe-r11c]
+    paths: [.github/workflows/linux-runtime-probe-r11c.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Record runtime and resources
+        run: |
+          set -euo pipefail
+          uname -a
+          docker version
+          docker info --format 'Kernel={{.KernelVersion}} OS={{.OperatingSystem}}'
+          free -h
+          df -h .
+          grep -E '^CONFIG_(NFT_FIB_INET|NFT_FIB_IPV4|NFT_FIB_IPV6|NFT_REDIR|NFT_NAT)=' "/boot/config-$(uname -r)" || true
+      - name: Exercise nftables FIB rule in isolated Docker namespace
+        run: |
+          set -euo pipefail
+          # Probe only. No task code, datasets, credentials or reference answers.
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          printf '%s\n' 'FROM alpine:3.23.4' 'RUN apk add --no-cache nftables' > "$work/Dockerfile"
+          docker build -t local-nft-runtime-probe:r11c "$work"
+          docker image inspect local-nft-runtime-probe:r11c --format '{{.Id}}'
+          docker run --rm --network none --cap-add NET_ADMIN local-nft-runtime-probe:r11c sh -ec '
+            nft add table inet runtime_probe
+            nft "add chain inet runtime_probe output { type filter hook output priority 0; policy accept; }"
+            nft add rule inet runtime_probe output fib daddr type local counter
+            nft list table inet runtime_probe
+            nft delete table inet runtime_probe
+            echo NFT_FIB_INET_RUNTIME_PASS
+          '
+      - name: Verify native no-network isolation
+        run: |
+          set -euo pipefail
+          docker run --rm --network none local-nft-runtime-probe:r11c sh -ec '
+            test "$(ls /sys/class/net)" = lo
+            if ip route | grep -q "^default "; then exit 1; fi
+            echo NATIVE_NETWORK_NONE_PASS
+          '
