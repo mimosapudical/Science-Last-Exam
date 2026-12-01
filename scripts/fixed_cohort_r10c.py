@@ -41,7 +41,8 @@ def summarize(blocks,d,g,assigned,expected,G):
     N=len(d); sums=[np.zeros((len(z[1])*8,G),float) for z in groups]
     zero=np.zeros(N,bool); seen=0
     for a,x in blocks:
-        x=x.tocsr(); b=a+x.shape[0]
+        # Promote before the row sum AND division; a float64 out= alone does not select a float64 ufunc loop.
+        x=x.tocsr().astype(np.float64,copy=False); b=a+x.shape[0]
         if a!=seen or x.shape[1]!=G or not np.isfinite(x.data).all() or (x.data<0).any() or np.any(x.data!=np.rint(x.data)): raise ValueError("invalid raw B block")
         depth=np.asarray(x.sum(1)).ravel(); zero[a:b]=depth==0
         scale=np.divide(10000.,depth,out=np.zeros(len(depth),float),where=depth>0)
@@ -56,7 +57,9 @@ def summarize(blocks,d,g,assigned,expected,G):
     for name,z,(lab,mask),out in zip(PARTITIONS,groups,((lin,good),(cent,good),(lin,high)),sums):
         di,gg,n=z
         zero_n=np.bincount((di*8+lab)[mask&zero],minlength=len(gg)*8).reshape(n.shape)
-        np.testing.assert_allclose(out.sum(1).reshape(n.shape),10000*(n-zero_n),rtol=1e-9,atol=1e-6)
+        actual=out.sum(1).reshape(n.shape); expected_mass=10000*(n-zero_n)
+        if not np.allclose(actual,expected_mass,rtol=1e-9,atol=1e-6):
+            raise ArithmeticError("B-panel mass conservation failed (rtol=1e-9, atol=1e-6)")
         rates=zero_n.sum(1)/n.sum(1)
         zr=[float(rates[gg==i].mean()) for i in (0,1)]
         if max(zr)>.01: raise ValueError("B zero depth gate")
@@ -165,6 +168,16 @@ def smoke():
     a=summarize(((0,x[:31]),(31,x[31:])),d,g,(y,y,good,good),(3,3),3)
     for nn,mm,gg,_ in a.values():
         c,s=decompose(nn,mm,gg); np.testing.assert_allclose(c+s,0,atol=1e-9)
+    # Regression: actual H5AD stores float32 counts, not the integer smoke fixture.
+    raw=np.tile(np.array([1,2,4],dtype=np.float32),(n,1))
+    raw[::3]=[7,11,13]
+    xf=sparse.csr_matrix(raw)
+    z=summarize(((0,xf[:31]),(31,xf[31:])),d,g,(y,y,good,good),(3,3),3)
+    dense=raw.astype(np.float64); dense*=10000/dense.sum(1)[:,None]
+    ref=np.zeros((6,8,3),dtype=np.float64)
+    np.add.at(ref,(d[good],y[good]),dense[good])
+    for nn,mm,gg,_ in z.values(): np.testing.assert_allclose(mm,ref,rtol=1e-12,atol=1e-9)
+    print("float32 sparse normalization regression PASS")
     yy=np.array([[1.,2.],[1.,2.],[2.,1.],[2.,1.]])
     assert risk(np.zeros(2),np.array([1.,-1.]),yy,np.array([0,0,1,1]))["strict_fixed_cohort_pass"]
     assert not risk(np.array([1.,-1.]),np.zeros(2),yy,np.array([0,0,1,1]))["strict_fixed_cohort_pass"]
