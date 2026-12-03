@@ -1,2 +1,2 @@
-R11d private synthetic validation attempt 20261203 r01
-Run the existing gated workflow; no task data or credentials in this file.
+R11d private synthetic validation attempt 20261203 r02
+Retry after owner confirmed environment secret setup. No task data or credentials in this file.
