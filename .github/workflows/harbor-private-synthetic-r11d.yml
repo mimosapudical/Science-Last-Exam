@@ -56,7 +56,13 @@ jobs:
                       p = work / n
                       p.parent.mkdir(parents=True, exist_ok=True)
                       p.write_bytes(z.read(n))
-                      if n.endswith(".sh"): p.chmod(0o700)
+                      # The outer staging directory stays 0700 on the runner.
+                      # Docker copies solution files as root, but Oracle runs as UID 10001.
+                      p.chmod(0o755 if n.endswith(".sh") else 0o644)
+                      for parent in p.parents:
+                          if parent == work:
+                              break
+                          parent.chmod(0o755)
               print("SYNTHETIC_PAYLOAD_VERIFIED")
           try:
               main()
@@ -84,26 +90,33 @@ jobs:
               python - "$work/jobs/synthetic_$total" "$total" <<'PY'
           import json,sys
           from pathlib import Path
-          try:
-              root = Path(sys.argv[1])
-              trials = []
-              for p in root.rglob("result.json"):
-                  d = json.loads(p.read_text())
-                  if "trial_name" in d and "task_name" in d:
-                      trials.append((p, d))
-              assert len(trials) == 1
-              trial_path, d = trials[0]
-              assert d.get("finished_at") is not None
-              assert d.get("exception_info") is None
-              assert d.get("verifier_environment_mode") == "separate"
-              assert d["verifier_result"]["rewards"]["reward"] == 1
-              report = json.loads((trial_path.parent / "verifier" / "result.json").read_text())
-              assert report["reward"] == 1
-              parts = report["partitions"]
-              assert len(parts) == 3
-              assert all(v["numerical_pass"] is True and v["robust_prediction_pass"] is True and v["loo_checks"] == 44 and v["loo_pass"] == 44 for v in parts.values())
-          except Exception:
-              raise SystemExit("Trial verification failed; private details suppressed.") from None
+          def require(ok, code):
+              if not ok:
+                  raise SystemExit("PRIVATE_TRIAL_GATE_FAIL " + code)
+          def load(path, code):
+              require(path.is_file(), code + "_MISSING")
+              try:
+                  return json.loads(path.read_text())
+              except Exception:
+                  raise SystemExit("PRIVATE_TRIAL_GATE_FAIL " + code + "_INVALID") from None
+          root = Path(sys.argv[1])
+          trials = []
+          for p in root.rglob("result.json"):
+              d = load(p, "RESULT")
+              if isinstance(d, dict) and "trial_name" in d and "task_name" in d:
+                  trials.append((p, d))
+          require(len(trials) == 1, "TRIAL_COUNT")
+          trial_path, d = trials[0]
+          require(d.get("finished_at") is not None, "NOT_FINISHED")
+          require(d.get("exception_info") is None, "HARBOR_EXCEPTION")
+          require(d.get("verifier_environment_mode") == "separate", "VERIFIER_MODE")
+          reward = ((d.get("verifier_result") or {}).get("rewards") or {}).get("reward")
+          require(reward == 1, "REWARD_NOT_ONE")
+          report = load(trial_path.parent / "verifier" / "result.json", "VERIFIER_REPORT")
+          require(isinstance(report, dict) and report.get("reward") == 1, "REPORT_REWARD")
+          parts = report.get("partitions")
+          require(isinstance(parts, dict) and len(parts) == 3, "PARTITION_COUNT")
+          require(all(isinstance(v, dict) and v.get("numerical_pass") is True and v.get("robust_prediction_pass") is True and v.get("loo_checks") == 44 and v.get("loo_pass") == 44 for v in parts.values()), "DELETION_OR_NUMERICAL_CHECK")
           print(f"Trial {sys.argv[2]}: reward=1, separate verifier, no exception, 132/132 deletion checks")
           PY
             done
