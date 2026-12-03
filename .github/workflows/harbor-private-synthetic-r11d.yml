@@ -73,7 +73,7 @@ jobs:
           for fixture in conditional composition; do
             for trial in 1 2 3; do
               total=$((total+1))
-              if ! harbor run -p "$work/$fixture/task" -a oracle -n 1 -o "$work/jobs" --job-name "synthetic_$total" > "$work/run_$total.log" 2>&1; then
+              if ! harbor run -p "$work/$fixture/task" -a oracle -n 1 -k 1 -o "$work/jobs" --job-name "synthetic_$total" > "$work/run_$total.log" 2>&1; then
                 echo "Trial $total: Harbor execution failed; private logs suppressed."
                 exit 1
               fi
@@ -86,15 +86,21 @@ jobs:
               for p in root.rglob("result.json"):
                   d = json.loads(p.read_text())
                   if "trial_name" in d and "task_name" in d:
-                      trials.append(d)
+                      trials.append((p, d))
               assert len(trials) == 1
-              d = trials[0]
+              trial_path, d = trials[0]
+              assert d.get("finished_at") is not None
               assert d.get("exception_info") is None
               assert d.get("verifier_environment_mode") == "separate"
               assert d["verifier_result"]["rewards"]["reward"] == 1
+              report = json.loads((trial_path.parent / "verifier" / "result.json").read_text())
+              assert report["reward"] == 1
+              parts = report["partitions"]
+              assert len(parts) == 3
+              assert all(v["numerical_pass"] is True and v["robust_prediction_pass"] is True and v["loo_checks"] == 44 and v["loo_pass"] == 44 for v in parts.values())
           except Exception:
               raise SystemExit("Trial verification failed; private details suppressed.") from None
-          print(f"Trial {sys.argv[2]}: reward=1, separate verifier, no exception")
+          print(f"Trial {sys.argv[2]}: reward=1, separate verifier, no exception, 132/132 deletion checks")
           PY
             done
           done
