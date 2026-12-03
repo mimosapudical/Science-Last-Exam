@@ -1,0 +1,141 @@
+name: R11e public transport contract
+on:
+  push:
+    branches: [harbor-contract-r11e]
+    paths: [.github/workflows/harbor-contract-r11e.yml]
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Install Harbor 0.23.0
+        run: python -m pip install --disable-pip-version-check harbor==0.23.0
+      - name: Generate unrelated public contract fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/r11e-contract"
+          mkdir -p "$root"
+          cd "$root"
+          for mode in correct wrong; do
+            mkdir -p "$mode/environment/data" "$mode/solution" "$mode/tests/data"
+            cat > "$mode/task.toml" <<'TOML'
+          schema_version = "1.4"
+          artifacts = ["/workspace/output/predictions.json"]
+          [task]
+          name = "public/transport-contract"
+          version = "0.1.0"
+          description = "Public dummy file-transport test, not a science benchmark."
+          [agent]
+          timeout_sec = 120.0
+          user = "researcher"
+          [environment]
+          build_timeout_sec = 600.0
+          cpus = 2
+          memory_mb = 4096
+          storage_mb = 10240
+          network_mode = "no-network"
+          workdir = "/workspace"
+          [verifier]
+          timeout_sec = 120.0
+          environment_mode = "separate"
+          user = "root"
+          [verifier.environment]
+          build_timeout_sec = 600.0
+          cpus = 2
+          memory_mb = 4096
+          storage_mb = 10240
+          network_mode = "no-network"
+          workdir = "/tests"
+          TOML
+            echo 'Write a public dummy JSON document containing the number 42.' > "$mode/instruction.md"
+            printf '%s\n' 'public dummy input' > "$mode/environment/data/input.txt"
+            printf '%s\n' 'public dummy verifier marker' > "$mode/tests/data/marker.txt"
+            cat > "$mode/environment/Dockerfile" <<'DOCKER'
+          FROM python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+          RUN pip install --no-cache-dir --timeout 180 --retries 3 numpy==2.2.6 && useradd -m -u 10001 researcher && mkdir -p /workspace/output && chown researcher:researcher /workspace/output
+          COPY data/input.txt /workspace/data/input.txt
+          RUN chmod 444 /workspace/data/input.txt
+          WORKDIR /workspace
+          USER researcher
+          CMD ["sleep", "infinity"]
+          DOCKER
+            cat > "$mode/tests/Dockerfile" <<'DOCKER'
+          FROM python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+          RUN pip install --no-cache-dir --timeout 180 --retries 3 numpy==2.2.6
+          COPY grade.py test.sh /tests/
+          COPY data/marker.txt /tests/data/
+          RUN chmod +x /tests/test.sh && chmod -R a-w /tests/data
+          WORKDIR /tests
+          DOCKER
+            cat > "$mode/solution/solve.sh" <<'SH'
+          #!/bin/bash
+          set -euo pipefail
+          test ! -e /tests/data/marker.txt
+          test ! -e /var/run/docker.sock
+          if [ "$(id -u)" = 0 ]; then
+            runuser -u researcher -- python /solution/write.py
+          else
+            python /solution/write.py
+          fi
+          SH
+            cat > "$mode/solution/write.py" <<'PY'
+          import json, os
+          from pathlib import Path
+          import numpy
+          assert numpy.__version__ == "2.2.6"
+          assert os.getuid() == 10001
+          assert not os.access("/workspace/data/input.txt", os.W_OK)
+          assert not Path("/tests/data/marker.txt").exists()
+          Path("/tmp/agent-only").write_text("public dummy")
+          Path("/workspace/output/predictions.json").write_text(json.dumps({"value": 42}))
+          PY
+            if [ "$mode" = wrong ]; then sed -i 's/"value": 42/"value": 41/' "$mode/solution/write.py"; fi
+            cat > "$mode/tests/test.sh" <<'SH'
+          #!/bin/bash
+          set -euo pipefail
+          unset PYTHONPATH
+          exec python -I /tests/grade.py
+          SH
+            cat > "$mode/tests/grade.py" <<'PY'
+          import json
+          from pathlib import Path
+          import numpy
+          assert numpy.__version__ == "2.2.6"
+          assert Path("/tests/data/marker.txt").is_file()
+          assert not Path("/tmp/agent-only").exists()
+          assert not Path("/workspace/data/input.txt").exists()
+          assert not Path("/solution/write.py").exists()
+          p = Path("/workspace/output/predictions.json")
+          assert p.is_file(), "configured artifact missing"
+          v = json.loads(p.read_text())
+          log = Path("/logs/verifier")
+          log.mkdir(parents=True, exist_ok=True)
+          (log / "reward.txt").write_text(str(int(v == {"value": 42})))
+          PY
+            chmod +x "$mode/solution/solve.sh" "$mode/tests/test.sh"
+          done
+      - name: Execute positive and negative Harbor contract trials
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/r11e-contract"
+          for mode in correct wrong; do
+            harbor run -p "$mode" -a oracle -n 1 -k 1 -o jobs --job-name "$mode"
+          done
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          for mode, reward in (("correct", 1), ("wrong", 0)):
+              rows = [json.loads(p.read_text()) for p in Path("jobs", mode).rglob("result.json")]
+              trials = [d for d in rows if "trial_name" in d and "task_name" in d]
+              assert len(trials) == 1
+              d = trials[0]
+              assert d.get("exception_info") is None, d.get("exception_info")
+              assert d.get("verifier_environment_mode") == "separate"
+              assert d["verifier_result"]["rewards"]["reward"] == reward
+              print(f"PUBLIC_CONTRACT_{mode.upper()}_PASS reward={reward}")
+          print("PUBLIC_CONTRACT_PASS 2/2; no private task executed")
+          PY
