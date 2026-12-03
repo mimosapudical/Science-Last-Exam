@@ -16,17 +16,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - name: Install pinned Harbor
-        run: |
-          set -euo pipefail
-          python -m pip install --disable-pip-version-check harbor==0.23.0
-          harbor --version
       - name: Validate and privately stage exact synthetic task payload
         env:
           SYNTHETIC_PAYLOAD_B64: ${{ secrets.SLE_R11D_SYNTHETIC_PAYLOAD }}
         run: |
           set -euo pipefail
           umask 077
+          if [ -z "$SYNTHETIC_PAYLOAD_B64" ]; then
+            echo "::error::Missing SLE_R11D_SYNTHETIC_PAYLOAD in sle-r11d-synthetic environment. Configure the environment secret before retrying."
+            exit 1
+          fi
           python - <<'PY'
           import os, base64, hashlib, io, json, zipfile
           from pathlib import Path
@@ -64,6 +63,11 @@ jobs:
           except Exception:
               raise SystemExit("Private payload verification failed; no confidential diagnostics printed.") from None
           PY
+      - name: Install pinned Harbor
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check harbor==0.23.0
+          harbor --version
       - name: Run six private synthetic Harbor oracle trials
         run: |
           set -euo pipefail
