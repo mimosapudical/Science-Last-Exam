@@ -1,0 +1,2 @@
+R11d private synthetic validation attempt 20261203 r01
+Run the existing gated workflow; no task data or credentials in this file.
